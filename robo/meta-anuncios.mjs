@@ -9,7 +9,8 @@
 // Grava em usuarios/{uid}/anuncios/{AAAA-MM-DD}:
 //   { data, plataforma:'meta', gasto, conversas, impressoes, cliques, atualizadoEm }
 // e em usuarios/{uid}/meta/anuncios (situação da conta):
-//   { saldo, saldoTexto, tipo:'pre'|'pos', aPagar, gastoTotal, limite, status, atualizadoEm }
+//   { saldo, saldoTexto, tipo:'pre'|'pos', aPagar, gastoTotal, limite, status, ativos, atualizadoEm }
+//   ativos = anúncios ligados agora: [{ id, nome, campanha, thumb, gasto, conversas }]
 
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -103,6 +104,34 @@ function converterConta(c) {
   };
 }
 
+// Anúncios que estão rodando agora (status efetivo ACTIVE), com o gasto e as conversas desde o início.
+async function lerAtivos(conta, token) {
+  const id = String(conta).startsWith('act_') ? conta : `act_${conta}`;
+  const params = new URLSearchParams({
+    effective_status: JSON.stringify(['ACTIVE']),
+    fields: 'id,name,campaign{name},creative{thumbnail_url,image_url},insights.date_preset(maximum){spend,actions}',
+    limit: '50',
+  });
+  const r = await fetch(`https://graph.facebook.com/${VERSAO}/${id}/ads?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+  const corpo = await r.json();
+  if (!r.ok || corpo.error) { const e = corpo.error || {}; throw new Error(`Meta respondeu ${r.status}: ${e.message || 'erro'} (código ${e.code ?? '?'})`); }
+  return (corpo.data || []).map(converterAtivo);
+}
+
+function converterAtivo(a) {
+  const ins = (a.insights && a.insights.data && a.insights.data[0]) || {};
+  const conv = (ins.actions || []).filter(x => ACOES_CONVERSA.includes(x.action_type))
+    .reduce((m, x) => Math.max(m, Number(x.value) || 0), 0);
+  return {
+    id: a.id,
+    nome: a.name || '',
+    campanha: (a.campaign && a.campaign.name) || '',
+    thumb: (a.creative && (a.creative.thumbnail_url || a.creative.image_url)) || '',
+    gasto: Math.round((Number(ins.spend) || 0) * 100) / 100,
+    conversas: conv,
+  };
+}
+
 function converter(l) {
   const acoes = l.actions || [];
   const conversas = acoes
@@ -155,8 +184,15 @@ async function main() {
       await lote.commit();
       const situacao = SIMULAR ? converterConta({ funding_source_details: { type: 20, display_string: 'Saldo disponível (R$ 45,30 BRL)' }, amount_spent: '123456', account_status: 1, currency: 'BRL' })
         : await lerConta(conta, token);
-      await db.doc(`usuarios/${uid}/meta/anuncios`).set({ ...situacao, atualizadoEm: new Date().toISOString() });
+      // Se a lista de ativos falhar, o resto continua (só não atualiza os ativos).
+      try {
+        situacao.ativos = SIMULAR
+          ? [converterAtivo({ id: '1', name: 'iPhone 14 128GB - story', creative: { thumbnail_url: '' }, insights: { data: [{ spend: '35.10', actions: [{ action_type: 'onsite_conversion.messaging_conversation_started_7d', value: '6' }] }] } })]
+          : await lerAtivos(conta, token);
+      } catch (e) { console.error(`  ativos: ${e.message}`); }
+      await db.doc(`usuarios/${uid}/meta/anuncios`).set({ ...situacao, atualizadoEm: new Date().toISOString() }, { merge: true });
       console.log(`  saldo: ${situacao.tipo === 'pre' ? 'R$ ' + (situacao.saldo ?? '?') : 'a pagar R$ ' + (situacao.aPagar ?? '?')}`);
+      if (situacao.ativos) console.log(`  anúncios ativos: ${situacao.ativos.length}`);
       const gasto = linhas.reduce((s, l) => s + (Number(l.spend) || 0), 0);
       console.log(`✓ ${rotulo}: ${linhas.length} dia(s) com gasto gravados (R$ ${gasto.toFixed(2)} nos últimos ${DIAS} dias).`);
     } catch (e) {
@@ -167,5 +203,5 @@ async function main() {
   if (falhas) process.exit(1);
 }
 
-export { lerInsights, converter, periodo, lerValor, converterConta };
+export { lerInsights, converter, periodo, lerValor, converterConta, converterAtivo, lerAtivos };
 if (import.meta.url === `file://${process.argv[1]}`) main();
