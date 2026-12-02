@@ -10,7 +10,7 @@
 //   { data, plataforma:'meta', gasto, conversas, impressoes, cliques, atualizadoEm }
 // e em usuarios/{uid}/meta/anuncios (situação da conta):
 //   { saldo, saldoTexto, tipo:'pre'|'pos', aPagar, gastoTotal, limite, status, ativos, atualizadoEm }
-//   ativos = anúncios ligados agora: [{ id, nome, campanha, thumb, gasto, conversas }]
+//   ativos = anúncios ligados agora: [{ id, nome, campanha, thumb, gasto, impressoes, conversas }]
 
 import { initializeApp, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -109,7 +109,7 @@ async function lerAtivos(conta, token) {
   const id = String(conta).startsWith('act_') ? conta : `act_${conta}`;
   const params = new URLSearchParams({
     effective_status: JSON.stringify(['ACTIVE']),
-    fields: 'id,name,campaign{name},creative{thumbnail_url,image_url},insights.date_preset(maximum){spend,actions}',
+    fields: 'id,name,campaign{name},creative{thumbnail_url,image_url},insights.date_preset(maximum){spend,impressions,actions}',
     limit: '50',
   });
   const r = await fetch(`https://graph.facebook.com/${VERSAO}/${id}/ads?${params}`, { headers: { Authorization: `Bearer ${token}` } });
@@ -128,6 +128,7 @@ function converterAtivo(a) {
     campanha: (a.campaign && a.campaign.name) || '',
     thumb: (a.creative && (a.creative.thumbnail_url || a.creative.image_url)) || '',
     gasto: Math.round((Number(ins.spend) || 0) * 100) / 100,
+    impressoes: Number(ins.impressions) || 0,
     conversas: conv,
   };
 }
