@@ -117,6 +117,13 @@ button{font-family:inherit;cursor:pointer;border:none}
 .seg{display:flex;border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
 .seg button{flex:1;padding:12px 8px;background:var(--surface);color:var(--muted);font-size:14px;font-weight:600}
 .seg button.on{background:var(--accent);color:#fff}
+.filtros{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:6px}
+.filtros select{padding:10px 11px;font-size:15px}
+.ad{display:flex;gap:11px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.ad:last-child{border-bottom:none}
+.ad img,.ad .sem{width:46px;height:46px;border-radius:9px;object-fit:cover;flex-shrink:0;background:var(--surface-2)}
+.barra{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-top:8px}
+.barra i{display:block;height:100%;background:var(--accent);border-radius:99px}
 
 /* ── Busca ────────────────────────────────────────── */
 .busca{position:relative;margin-bottom:13px}
@@ -327,7 +334,8 @@ let aparelhos = [];     // {id, nome, cat, custo, pedido, imei, descricao, fotos
 let nomesSalvos = [];
 let contaAds = null;    // situação da conta de anúncios (saldo), gravada pelo robô
 let anuncios = [];      // um doc por dia, gravado pelo robô: {data, gasto, conversas, impressoes, cliques, plataforma}
-let periodoAds = '30';  // '30' = últimos 30 dias · 'mes' = este mês · 'tudo'
+let periodo = 'mes';    // filtro do painel: 'mes' (este mês) · 'ant' (mês passado) · '30' · 'AAAA-MM' · 'tudo'
+let filtroOrigem = '';  // '' = todas as origens
 
 const ORIGENS = {
   anuncio:   'Anúncio Facebook/Insta',
@@ -1117,18 +1125,74 @@ function telaCobranca(){
 }
 
 /* ── Painel ───────────────────────────────────────── */
+// Filtro de período do painel. Por padrão mostra "Este mês": quando vira o mês,
+// faturamento, lucro e recebido começam do zero. Estoque e o que falta receber
+// não dependem do período e continuam sempre aparecendo.
+const MESES = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+function nomeMes(am){ const [a,m] = am.split('-'); return MESES[+m-1] + '/' + a; }
+function mesAnterior(am){
+  let [a,m] = am.split('-').map(Number); m--; if(!m){ m = 12; a--; }
+  return a + '-' + String(m).padStart(2,'0');
+}
+function faixa(){
+  const mes = hoje().slice(0,7);
+  if(periodo === 'mes')  return { ini: mes+'-01', fim: mes+'-99', rot: 'este mês' };
+  if(periodo === 'ant'){ const m = mesAnterior(mes); return { ini: m+'-01', fim: m+'-99', rot: nomeMes(m) }; }
+  if(periodo === '30')   return { ini: somaDias(hoje(), -29), fim: '9999', rot: 'últimos 30 dias' };
+  if(periodo === 'tudo') return { ini: '0000', fim: '9999', rot: 'todo o período' };
+  return { ini: periodo+'-01', fim: periodo+'-99', rot: nomeMes(periodo) };
+}
+const naFaixa = (d, f) => !!d && d >= f.ini && d <= f.fim;
+function passaOrigem(a){
+  if(!filtroOrigem) return true;
+  if(filtroOrigem === 'sem') return !a.venda?.origem;
+  return a.venda?.origem === filtroOrigem;
+}
+// Recebido dentro do período: venda à vista pela data da venda; parcela pela data em que foi paga.
+function recebidoNaFaixa(a, f){
+  const v = a.venda; if(!v) return 0;
+  if(v.forma === 'vista') return naFaixa(v.data, f) ? emDinheiro(v) : 0;
+  return (v.parcelas||[]).filter(p => p.pago && naFaixa(p.pagoEm || p.venc, f)).reduce((s,p) => s + p.valor, 0);
+}
+window.setPeriodo = p => { periodo = p; render(); };
+window.setOrigem  = o => { filtroOrigem = o; render(); };
+
+function filtrosPainel(){
+  const atual = hoje().slice(0,7), ant = mesAnterior(atual);
+  const meses = new Set();
+  aparelhos.forEach(a => { if(a.venda?.data) meses.add(a.venda.data.slice(0,7)); });
+  anuncios.forEach(x => meses.add(x.data.slice(0,7)));
+  const outros = [...meses].filter(m => m !== atual && m !== ant).sort().reverse();
+  const op = (k,t,sel) => `<option value="${k}" ${sel===k?'selected':''}>${t}</option>`;
+  return `<div class="filtros">
+    <select onchange="setPeriodo(this.value)" aria-label="Período">
+      ${op('mes','Este mês',periodo)}${op('ant','Mês passado',periodo)}${op('30','Últimos 30 dias',periodo)}
+      ${outros.map(m => op(m, nomeMes(m), periodo)).join('')}
+      ${op('tudo','Tudo',periodo)}
+    </select>
+    <select onchange="setOrigem(this.value)" aria-label="Origem do cliente">
+      ${op('','Todas as origens',filtroOrigem)}
+      ${Object.entries(ORIGENS).map(([k,t]) => op(k,t,filtroOrigem)).join('')}
+      ${op('sem','Sem origem',filtroOrigem)}
+    </select>
+  </div>`;
+}
+
 function telaPainel(){
+  const f = faixa();
+  // Sempre o total de agora (não muda com o filtro)
   const est = aparelhos.filter(a => a.status === 'estoque');
-  const vend = aparelhos.filter(a => a.status === 'vendido');
+  const todasVend = aparelhos.filter(a => a.status === 'vendido');
   const investido = est.reduce((s,a) => s + (a.custo||0), 0);
-  const receita = vend.reduce((s,a) => s + (a.venda?.valor||0), 0);
-  const custoVend = vend.reduce((s,a) => s + (a.custo||0), 0);
-  const lucro = receita - custoVend;
-  const recebido = vend.reduce((s,a) => s + recebidoDe(a), 0);
-  const aReceber = vend.reduce((s,a) => s + aReceberDe(a), 0);
-  const trocas = vend.reduce((s,a) => s + (a.venda?.troca?.valor||0), 0);
+  const aReceber = todasVend.reduce((s,a) => s + aReceberDe(a), 0);
   const dev = devedores();
   const atrasados = dev.filter(d => d.atraso).length;
+  // Só o período escolhido
+  const vend = todasVend.filter(a => naFaixa(a.venda?.data, f) && passaOrigem(a));
+  const receita = vend.reduce((s,a) => s + (a.venda?.valor||0), 0);
+  const lucro = vend.reduce((s,a) => s + (a.venda?.valor||0) - (a.custo||0), 0);
+  const trocas = vend.reduce((s,a) => s + (a.venda?.troca?.valor||0), 0);
+  const recebido = todasVend.filter(passaOrigem).reduce((s,a) => s + recebidoNaFaixa(a, f), 0);
 
   return `
     ${!EMPRESA.nome ? `<div class="card tap" onclick="abrirAjustes()"
@@ -1136,6 +1200,7 @@ function telaPainel(){
       <div style="font-size:13px;color:var(--warn);line-height:1.5">
         <b>Complete seus dados.</b> Sem eles os documentos de venda saem em branco.
         Toque para preencher.</div></div>` : ''}
+    <div class="sec-tit">Agora</div>
     <div class="grid">
       <div class="stat tap" onclick="irPara('estoque')">
         <div class="k">Disponíveis</div>
@@ -1148,6 +1213,12 @@ function telaPainel(){
         <div class="meta" style="margin-top:3px">${atrasados ? atrasados+' em atraso' : dev.length ? 'em dia' : 'ninguém devendo'}</div>
       </div>
     </div>
+    <div class="grid">
+      <div class="stat"><div class="k">Investido no estoque</div><div class="v sm">${money(investido)}</div></div>
+      <div class="stat tap" onclick="irPara('cobranca')"><div class="k">A receber</div>
+        <div class="v sm" style="color:${aReceber?'var(--warn)':'var(--muted)'}">${money(aReceber)}</div>
+        <div class="meta" style="margin-top:3px">vendas pendentes</div></div>
+    </div>
     ${dev.length ? `<div class="card" style="margin-bottom:11px">
       ${dev.slice(0,4).map(d => `<div class="parc">
         <div><div style="font-weight:600">${esc(d.nome)}</div>
@@ -1156,67 +1227,57 @@ function telaPainel(){
       </div>`).join('')}
       ${dev.length > 4 ? `<div class="meta" style="margin-top:9px">e mais ${dev.length-4}…</div>` : ''}
     </div>` : ''}
-    <div class="stat" style="margin-bottom:11px">
-      <div class="k">Investido no estoque</div><div class="v sm">${money(investido)}</div>
-    </div>
-    <div class="sec-tit">Dinheiro</div>
+
+    <div class="sec-tit">Resultado · ${f.rot}</div>
+    ${filtrosPainel()}
+    <div class="meta" style="margin:0 0 11px">${periodo === 'mes'
+      ? 'Começa do zero todo mês. Estoque e valores a receber continuam acima.'
+      : 'Estoque e valores a receber acima não mudam com o filtro.'}</div>
     <div class="grid">
+      <div class="stat"><div class="k">Faturamento</div><div class="v sm">${money(receita)}</div>
+        <div class="meta" style="margin-top:3px">${vend.length} venda${vend.length===1?'':'s'}${vend.length ? ' · '+money(receita/vend.length)+' cada' : ''}</div></div>
       <div class="stat"><div class="k">Já recebido</div>
-        <div class="v sm" style="color:var(--ok)">${money(recebido)}</div></div>
-      <div class="stat"><div class="k">A receber</div>
-        <div class="v sm" style="color:${aReceber?'var(--warn)':'var(--muted)'}">${money(aReceber)}</div></div>
+        <div class="v sm" style="color:${recebido?'var(--ok)':'var(--muted)'}">${money(recebido)}</div>
+        <div class="meta" style="margin-top:3px">à vista + parcelas pagas</div></div>
     </div>
-    ${trocas ? `<div class="stat" style="margin-bottom:11px">
-      <div class="k">Recebido em aparelhos (troca)</div><div class="v sm">${money(trocas)}</div></div>` : ''}
-    <div class="sec-tit">Resultado</div>
     <div class="stat" style="margin-bottom:11px">
-      <div class="k">Faturamento</div><div class="v sm">${money(receita)}</div></div>
-    <div class="stat">
       <div class="k">Lucro das vendas</div>
       <div class="v" style="color:${lucro>=0?'var(--ok)':'var(--dang)'}">${money(lucro)}</div>
       <div class="meta" style="margin-top:5px">Faturamento menos o custo dos aparelhos vendidos.</div>
     </div>
-    ${blocoAnuncios()}`;
+    ${trocas ? `<div class="stat" style="margin-bottom:11px">
+      <div class="k">Recebido em aparelhos (troca)</div><div class="v sm">${money(trocas)}</div></div>` : ''}
+    ${blocoAnuncios(f)}`;
 }
 
 /* ── Anúncios (dados do robô + origem das vendas) ─── */
-function inicioPeriodo(){
-  if(periodoAds === 'tudo') return '0000-00-00';
-  if(periodoAds === 'mes') return hoje().slice(0,8) + '01';
-  return somaDias(hoje(), -29);
-}
-window.setPeriodoAds = p => { periodoAds = p; render(); };
-
-function blocoAnuncios(){
-  const ini = inicioPeriodo();
-  const dias = anuncios.filter(x => x.data >= ini);
+function blocoAnuncios(f){
+  const dias = anuncios.filter(x => naFaixa(x.data, f));
   const gasto = dias.reduce((s,x) => s + (Number(x.gasto)||0), 0);
   const conversas = dias.reduce((s,x) => s + (Number(x.conversas)||0), 0);
   const vendAds = aparelhos.filter(a => a.status === 'vendido' &&
-    ORIGENS_PAGAS.includes(a.venda?.origem) && (a.venda?.data||'') >= ini);
+    ORIGENS_PAGAS.includes(a.venda?.origem) && naFaixa(a.venda?.data, f));
   const fatAds = vendAds.reduce((s,a) => s + (a.venda?.valor||0), 0);
   const lucroAds = vendAds.reduce((s,a) => s + (a.venda?.valor||0) - (a.custo||0), 0);
   const semOrigem = aparelhos.filter(a => a.status === 'vendido' && !a.venda?.origem
-    && (a.venda?.data||'') >= ini).length;
+    && naFaixa(a.venda?.data, f)).length;
   const ultimo = anuncios.length ? anuncios[anuncios.length-1] : null;
-  const seg = (k,t) => `<button class="${periodoAds===k?'on':''}" onclick="setPeriodoAds('${k}')">${t}</button>`;
 
   if(!anuncios.length && !vendAds.length && !contaAds) return `
     <div class="sec-tit">Anúncios</div>
     <div class="card" style="font-size:13px;line-height:1.5;color:var(--muted)">
       Ainda não há dados de anúncio. Quando a conta de anúncios estiver conectada,
-      o gasto e as conversas aparecem aqui todo dia. Nas vendas, marque
+      o gasto, o saldo e os anúncios ativos aparecem aqui. Nas vendas, marque
       <b>“De onde veio o cliente?”</b> para ver o retorno.</div>`;
 
   const retorno = gasto ? lucroAds / gasto : 0;
   return `
     <div class="sec-tit">Anúncios</div>
-    ${blocoSaldo()}
-    <div class="seg" style="margin-bottom:11px">${seg('30','30 dias')}${seg('mes','Este mês')}${seg('tudo','Tudo')}</div>
+    ${contaAds ? blocoSaldo(gasto, f) : `<div class="stat" style="margin-bottom:11px"><div class="k">Gasto · ${f.rot}</div><div class="v sm">${money(gasto)}</div></div>`}
+    ${blocoAtivos()}
     <div class="grid">
-      <div class="stat"><div class="k">Investido</div><div class="v sm">${money(gasto)}</div></div>
-      <div class="stat"><div class="k">Conversas</div><div class="v sm">${conversas}</div>
-        <div class="meta" style="margin-top:3px">${conversas ? money(gasto/conversas)+' cada' : '—'}</div></div>
+      <div class="stat"><div class="k">Conversas</div><div class="v sm">${conversas}</div></div>
+      <div class="stat"><div class="k">Custo por conversa</div><div class="v sm">${conversas ? money(gasto/conversas) : '—'}</div></div>
     </div>
     <div class="grid">
       <div class="stat"><div class="k">Vendas do anúncio</div><div class="v sm">${vendAds.length}</div>
@@ -1238,32 +1299,71 @@ function blocoAnuncios(){
     <div class="meta">${ultimo ? 'Dados de anúncio atualizados até '+dataBR(ultimo.data)+'.' : 'Conta de anúncios ainda não conectada.'}</div>`;
 }
 
-// Saldo da conta de anúncios e para quantos dias ele dá, pela média dos últimos 7 dias.
-function blocoSaldo(){
+// Quanto já foi gasto e quanto ainda tem disponível na conta de anúncios.
+function blocoSaldo(gastoPeriodo, f){
   const c = contaAds; if(!c) return '';
   const ult7 = anuncios.filter(x => x.data >= somaDias(hoje(), -6));
   const media = ult7.reduce((s,x) => s + (Number(x.gasto)||0), 0) / 7;
   const quando = c.atualizadoEm ? new Date(c.atualizadoEm).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
   const pausada = c.status && c.status !== 1;
+  const aviso = pausada ? '<div class="meta" style="margin-top:5px;color:var(--dang)">A conta está com alguma pendência no Meta. Confira no Gerenciador de Anúncios.</div>' : '';
+  // Limite de gasto da conta: gastoTotal é o que já foi gasto desde que o limite foi zerado.
+  const lim = Number(c.limite)||0, gastoLim = Number(c.gastoTotal)||0;
+  const restaLim = lim ? Math.max(0, lim - gastoLim) : null;
+  const linhaLimite = lim ? `
+    <div class="meta" style="margin-top:9px">Limite de gasto: ${money(gastoLim)} de ${money(lim)} · restam <b>${money(restaLim)}</b></div>
+    <div class="barra"><i style="width:${Math.min(100, Math.round(gastoLim/lim*100))}%;${restaLim<=0?'background:var(--dang)':''}"></i></div>` : '';
+
   if(c.tipo === 'pre'){
     const saldo = Number(c.saldo)||0;
-    const dias = media > 0 ? Math.floor(saldo / media) : null;
-    const baixo = saldo <= 0 || (dias !== null && dias <= 2);
+    // O que dá para gastar é o menor entre o saldo e o que falta do limite.
+    const disp = restaLim === null ? saldo : Math.min(saldo, restaLim);
+    const dias = media > 0 ? Math.floor(disp / media) : null;
+    const baixo = disp <= 0 || (dias !== null && dias <= 2);
     return `<div class="stat" style="margin-bottom:11px;${baixo?'background:var(--warn-soft);border-color:transparent':''}">
-      <div class="k">Saldo na conta de anúncios</div>
-      <div class="v" style="color:${saldo<=0?'var(--dang)':baixo?'var(--warn)':'var(--ok)'}">${c.saldo===null||c.saldo===undefined?'—':money(saldo)}</div>
-      <div class="meta" style="margin-top:5px">${saldo<=0 ? 'Sem saldo: os anúncios estão parados. Coloque saldo por Pix para voltar.'
+      <div class="grid" style="margin:0">
+        <div><div class="k">Disponível</div>
+          <div class="v" style="color:${disp<=0?'var(--dang)':baixo?'var(--warn)':'var(--ok)'}">${c.saldo===null||c.saldo===undefined?'—':money(disp)}</div></div>
+        <div><div class="k">Já gasto · ${f.rot}</div><div class="v">${money(gastoPeriodo)}</div></div>
+      </div>
+      ${restaLim !== null && restaLim < saldo ? `<div class="meta" style="margin-top:5px">Saldo na conta ${money(saldo)}, mas o limite de gasto só deixa usar ${money(restaLim)}.</div>` : ''}
+      <div class="meta" style="margin-top:5px">${disp<=0 ? (restaLim===0 ? 'Limite de gasto atingido: os anúncios estão parados. Aumente ou zere o limite no Gerenciador.' : 'Sem saldo: os anúncios estão parados. Coloque saldo por Pix para voltar.')
         : dias!==null ? `Dá para cerca de ${dias} dia${dias===1?'':'s'} no ritmo atual (${money(media)} por dia).${baixo?' Hora de colocar saldo.':''}`
         : 'Sem gasto nos últimos 7 dias.'}</div>
-      ${pausada ? '<div class="meta" style="margin-top:5px;color:var(--dang)">A conta está com alguma pendência no Meta. Confira no Gerenciador de Anúncios.</div>' : ''}
+      ${linhaLimite}${aviso}
       <div class="meta" style="margin-top:5px">Atualizado em ${quando}.</div></div>`;
   }
   return `<div class="stat" style="margin-bottom:11px">
-    <div class="k">A pagar na conta de anúncios (cartão)</div>
-    <div class="v sm">${money(c.aPagar)}</div>
-    ${c.limite ? `<div class="meta" style="margin-top:5px">Limite de gasto: ${money(c.limite)} · já gasto ${money(c.gastoTotal)}</div>` : ''}
-    ${pausada ? '<div class="meta" style="margin-top:5px;color:var(--dang)">A conta está com alguma pendência no Meta. Confira no Gerenciador de Anúncios.</div>' : ''}
+    <div class="grid" style="margin:0">
+      <div><div class="k">${lim ? 'Disponível no limite' : 'A pagar (cartão)'}</div>
+        <div class="v sm">${lim ? money(restaLim) : money(c.aPagar)}</div></div>
+      <div><div class="k">Já gasto · ${f.rot}</div><div class="v sm">${money(gastoPeriodo)}</div></div>
+    </div>
+    ${lim ? `<div class="meta" style="margin-top:5px">A pagar no cartão: ${money(c.aPagar)}</div>` : ''}
+    ${linhaLimite}${aviso}
     <div class="meta" style="margin-top:5px">Atualizado em ${quando}.</div></div>`;
+}
+
+// Anúncios que estão ativos agora (lista gravada pelo robô junto com o saldo).
+function blocoAtivos(){
+  const c = contaAds; if(!c || !Array.isArray(c.ativos)) return '';
+  const lista = c.ativos;
+  const parado = c.tipo === 'pre' && (Number(c.saldo)||0) <= 0;
+  if(!lista.length) return `<div class="card" style="margin-bottom:11px;font-size:13px;color:var(--muted)">
+    Nenhum anúncio ativo agora.</div>`;
+  return `<div class="card" style="margin-bottom:11px">
+    <div class="k" style="font-size:11.5px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em">
+      Anúncios ativos (${lista.length})</div>
+    ${parado ? '<div class="meta" style="color:var(--warn)">Estão ligados, mas sem saldo não aparecem para ninguém.</div>' : ''}
+    ${lista.map(a => `<div class="ad">
+      ${a.thumb ? `<img src="${esc(a.thumb)}" alt="" loading="lazy" onerror="this.outerHTML='<div class=sem></div>'">` : '<div class="sem"></div>'}
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.nome||'Anúncio')}</div>
+        <div class="meta">${money(a.gasto||0)} gasto${a.conversas ? ' · '+a.conversas+' conversa'+(a.conversas===1?'':'s') : ''}</div>
+      </div>
+    </div>`).join('')}
+    <div class="meta" style="margin-top:6px">Gasto e conversas desde que cada anúncio começou.</div>
+  </div>`;
 }
 
 /* ═══════════════════════════════════════════════════
@@ -1723,7 +1823,7 @@ window.desfazerVenda = async id => {
 window.marcarPago = async (id, i) => {
   const a = aparelhos.find(x => x.id === id);
   if(!a?.venda?.parcelas?.[i]) return;
-  const parcelas = a.venda.parcelas.map((p, k) => k === i ? { ...p, pago:true } : p);
+  const parcelas = a.venda.parcelas.map((p, k) => k === i ? { ...p, pago:true, pagoEm:hoje() } : p);
   await salvarAparelho({ ...a, venda:{ ...a.venda, parcelas } }, id);
   const m = document.getElementById('modal');
   if(m?.classList.contains('on')) abrirDetalhe(id);
