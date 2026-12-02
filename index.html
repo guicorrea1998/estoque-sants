@@ -124,6 +124,10 @@ button{font-family:inherit;cursor:pointer;border:none}
 .ad img,.ad .sem{width:46px;height:46px;border-radius:9px;object-fit:cover;flex-shrink:0;background:var(--surface-2)}
 .barra{height:8px;border-radius:99px;background:var(--surface-2);overflow:hidden;margin-top:8px}
 .barra i{display:block;height:100%;background:var(--accent);border-radius:99px}
+.graf{display:flex;align-items:flex-end;gap:2px;height:86px;margin-top:10px}
+.graf i{flex:1;min-width:2px;background:var(--accent);border-radius:3px 3px 0 0;opacity:.85}
+.graf i.zero{background:var(--line);height:2px!important}
+.graf-eixo{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:4px}
 
 /* ── Busca ────────────────────────────────────────── */
 .busca{position:relative;margin-bottom:13px}
@@ -1275,6 +1279,7 @@ function blocoAnuncios(f){
     <div class="sec-tit">Anúncios</div>
     ${contaAds ? blocoSaldo(gasto, f) : `<div class="stat" style="margin-bottom:11px"><div class="k">Gasto · ${f.rot}</div><div class="v sm">${money(gasto)}</div></div>`}
     ${blocoAtivos()}
+    ${blocoImpressoes(dias, f)}
     <div class="grid">
       <div class="stat"><div class="k">Conversas</div><div class="v sm">${conversas}</div></div>
       <div class="stat"><div class="k">Custo por conversa</div><div class="v sm">${conversas ? money(gasto/conversas) : '—'}</div></div>
@@ -1333,15 +1338,49 @@ function blocoSaldo(gastoPeriodo, f){
       ${linhaLimite}${aviso}
       <div class="meta" style="margin-top:5px">Atualizado em ${quando}.</div></div>`;
   }
+  const parado = lim && restaLim <= 0;
+  const diasLim = lim && media > 0 ? Math.floor(restaLim / media) : null;
+  return `<div class="stat" style="margin-bottom:11px;${parado||(diasLim!==null&&diasLim<=2)?'background:var(--warn-soft);border-color:transparent':''}">
+    <div class="grid" style="margin:0">
+      <div><div class="k">${lim ? 'Disponível' : 'A pagar'}</div>
+        <div class="v" style="color:${lim ? (parado?'var(--dang)':'var(--ok)') : 'var(--text)'}">${lim ? money(restaLim) : money(c.aPagar)}</div></div>
+      <div><div class="k">Já gasto · ${f.rot}</div><div class="v">${money(gastoPeriodo)}</div></div>
+    </div>
+    ${lim ? `<div class="meta" style="margin-top:5px">${parado
+      ? 'A verba acabou e os anúncios estão parados. Coloque saldo e zere o limite de gasto no Gerenciador.'
+      : diasLim!==null ? `Dá para cerca de ${diasLim} dia${diasLim===1?'':'s'} no ritmo atual (${money(media)} por dia).` : 'Sem gasto nos últimos 7 dias.'}</div>` : ''}
+    ${linhaLimite}
+    ${lim && Number(c.aPagar) > 0 ? `<div class="meta" style="margin-top:5px">Saldo devedor na Meta: ${money(c.aPagar)} (sai dos fundos do Pix ou do cartão).</div>` : ''}
+    ${aviso}
+    <div class="meta" style="margin-top:5px">Atualizado em ${quando}.</div></div>`;
+}
+
+// Impressões (quantas vezes os anúncios apareceram), com um gráfico por dia.
+function blocoImpressoes(dias, f){
+  const imp = dias.reduce((s,x) => s + (Number(x.impressoes)||0), 0);
+  const cli = dias.reduce((s,x) => s + (Number(x.cliques)||0), 0);
+  const gasto = dias.reduce((s,x) => s + (Number(x.gasto)||0), 0);
+  // Gráfico: um dia por barra, do início do período até hoje (no máximo 60 dias)
+  const fimG = f.fim >= hoje() ? hoje() : f.fim.slice(0,8) + String(new Date(+f.fim.slice(0,4), +f.fim.slice(5,7), 0).getDate()).padStart(2,'0');
+  let iniG = f.ini.length === 10 ? f.ini : (dias[0]?.data || fimG);
+  if(iniG < somaDias(fimG, -59)) iniG = somaDias(fimG, -59);
+  const porDia = Object.fromEntries(dias.map(x => [x.data, Number(x.impressoes)||0]));
+  const serie = [];
+  for(let d = iniG; d <= fimG && serie.length < 60; d = somaDias(d, 1)) serie.push([d, porDia[d]||0]);
+  const max = Math.max(1, ...serie.map(x => x[1]));
+  const n = v => v.toLocaleString('pt-BR');
   return `<div class="stat" style="margin-bottom:11px">
     <div class="grid" style="margin:0">
-      <div><div class="k">${lim ? 'Disponível no limite' : 'A pagar (cartão)'}</div>
-        <div class="v sm">${lim ? money(restaLim) : money(c.aPagar)}</div></div>
-      <div><div class="k">Já gasto · ${f.rot}</div><div class="v sm">${money(gastoPeriodo)}</div></div>
+      <div><div class="k">Impressões · ${f.rot}</div><div class="v sm">${n(imp)}</div>
+        <div class="meta" style="margin-top:3px">vezes que o anúncio apareceu</div></div>
+      <div><div class="k">Cliques</div><div class="v sm">${n(cli)}</div>
+        <div class="meta" style="margin-top:3px">${imp ? money(gasto/imp*1000)+' a cada mil' : '—'}</div></div>
     </div>
-    ${lim ? `<div class="meta" style="margin-top:5px">A pagar no cartão: ${money(c.aPagar)}</div>` : ''}
-    ${linhaLimite}${aviso}
-    <div class="meta" style="margin-top:5px">Atualizado em ${quando}.</div></div>`;
+    ${serie.length > 1 ? `<div class="graf" role="img" aria-label="Impressões por dia">
+      ${serie.map(([d,v]) => `<i class="${v?'':'zero'}" style="height:${Math.max(2, Math.round(v/max*100))}%" title="${dataBR(d)}: ${n(v)} impressões"></i>`).join('')}
+    </div>
+    <div class="graf-eixo"><span>${dataBR(serie[0][0]).slice(0,5)}</span><span>maior dia: ${n(max)}</span><span>${dataBR(serie[serie.length-1][0]).slice(0,5)}</span></div>` : ''}
+  </div>`;
 }
 
 // Anúncios que estão ativos agora (lista gravada pelo robô junto com o saldo).
@@ -1359,10 +1398,10 @@ function blocoAtivos(){
       ${a.thumb ? `<img src="${esc(a.thumb)}" alt="" loading="lazy" onerror="this.outerHTML='<div class=sem></div>'">` : '<div class="sem"></div>'}
       <div style="flex:1;min-width:0">
         <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.nome||'Anúncio')}</div>
-        <div class="meta">${money(a.gasto||0)} gasto${a.conversas ? ' · '+a.conversas+' conversa'+(a.conversas===1?'':'s') : ''}</div>
+        <div class="meta">${money(a.gasto||0)} gasto${a.impressoes ? ' · '+Number(a.impressoes).toLocaleString('pt-BR')+' impressões' : ''}${a.conversas ? ' · '+a.conversas+' conversa'+(a.conversas===1?'':'s') : ''}</div>
       </div>
     </div>`).join('')}
-    <div class="meta" style="margin-top:6px">Gasto e conversas desde que cada anúncio começou.</div>
+    <div class="meta" style="margin-top:6px">Números desde que cada anúncio começou.</div>
   </div>`;
 }
 
